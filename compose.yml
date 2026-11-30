@@ -1,0 +1,28 @@
+name: formula-mcp
+services:
+  formula-mcp:
+    build:
+      context: .
+      dockerfile: src/formula_mcp/Dockerfile
+    environment:
+      WIKIJS_BASE_URL: "${WIKIJS_BASE_URL:?Set the Wiki.js base URL}"
+      WIKIJS_API_TOKEN: "${WIKIJS_API_TOKEN:?Set the read-only Wiki.js API token}"
+      WIKIJS_ALLOW_HTTP: "${WIKIJS_ALLOW_HTTP:-false}"
+      WIKIJS_REFRESH_SECONDS: "${WIKIJS_REFRESH_SECONDS:-300}"
+      FORMULA_MCP_TOKEN: "${FORMULA_MCP_TOKEN:?Set the MCP bearer token}"
+      FORMULA_MCP_ALLOWED_HOST: "${FORMULA_MCP_ALLOWED_HOST:-}"
+    ports:
+      # The host reverse proxy owns HTTPS and can reach the loopback listener.
+      - "127.0.0.1:${FORMULA_MCP_HOST_PORT:-8000}:8000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 3

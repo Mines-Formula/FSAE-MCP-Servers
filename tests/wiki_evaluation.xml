@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- These questions use only the synthetic wiki fixture in test_wiki.py. -->
+<evaluation>
+  <qa_pair>
+    <question>Find the DAQ checkout procedure and extract Wiring. Which assignment appears in the code block?</question>
+    <answer>CAN_H=1</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Search for the electrical landing page, then browse immediately below it. Which intermediate branch leads toward the DAQ procedure?</question>
+    <answer>electrical/daq</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Browse the DAQ branch under Electrical. What is the title of its checkout page?</question>
+    <answer>DAQ Checkout</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Read the setup instructions on the checkout page and follow the guide link. What is the canonical URL of that guide?</question>
+    <answer>https://wiki.example/en/electrical</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Search for the checkout procedure and read the Shutdown section. What one-line instruction closes it?</question>
+    <answer>Turn off the logger.</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Find the page that mentions turning off the logger in its body and list its headings. Which heading is nested within Setup?</question>
+    <answer>Wiring</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Search for the checkout notes, open the best matching page, and report the title of its notes heading.</question>
+    <answer>DAQ Checkout notes</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Find the DAQ checklist by browsing the hierarchy and reading its full page. Which section heading immediately follows Wiring?</question>
+    <answer>Shutdown</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Compare results for DAQ checkout to the contents of the lower-ranked Test Notes page. What title is assigned to the exact-match procedure?</question>
+    <answer>DAQ Checkout</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Browse the wiki root and open its Electrical landing page. What is the first sentence in the article?</question>
+    <answer>Electrical landing page.</answer>
+  </qa_pair>
+</evaluation>

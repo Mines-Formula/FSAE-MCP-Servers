@@ -1,20 +1,78 @@
-# Overview
-`FSAE-MCP` is a read-only MCP server that exposes critical team workflows for coding agents.
+# FSAE MCP Server
 
-## Architecture
-This should be designed in a way so that an agent calls the MCP server, the MCP server than calls API endpoints for the relevant services. The MCP server should be hosted on `fsaelinux`
+One read-only MCP endpoint gives Mines Formula coding agents access to the team's
+Wiki.js instance. The Python service runs on fsaelinux and uses the Wiki.js [GraphQL API](https://docs.requarks.io/dev/api)
+for the catalog and the normal Wiki.js page route for rendered content. The page
+route uses read permissions and covers published wiki pages. The Wiki.js folder
+and container stay under the wiki maintainer's control.
 
-**Insert Diagram Here**
+## Wiki tools
 
-The architecture is intended to be a modular monolith, so that adding capabilities is fairly easy, but from the user perspective, only one MCP ever needs to be registered. However, it should be noted that this is intended for a *read-only* MCP server. If write actions are needed at a future point, a new MCP server with least-privilege permissions should be created.
+| Tool | Use |
+| --- | --- |
+| wiki_search_pages | Find pages by keyword across titles, headings, and body text. Results include a page ID, original link, and excerpt. |
+| wiki_browse_hierarchy | List immediate pages and branches under a path. Start with an empty path and use the returned locales as needed. |
+| wiki_read_page | Read a current page by ID, or select a section by exact title or anchor. Use next_offset and revision to continue a long result. |
 
-## How to add
-Once implemented, the MCP server can be registered using:
-```bash
-codex mcp add formula-wiki \
-  --url https://your-server/mcp
+Search and browsing share a small in-memory snapshot of published pages that
+the Wiki.js reader can open. The first browse or search loads the rendered
+pages, and the next request after the refresh interval rebuilds the snapshot
+to pick up changes in content or visibility. A page read fetches the current
+content directly. Drafts, personal pages, and pages denied by Wiki.js are
+excluded.
+
+## Run locally
+
+Install Python 3.12 or later and run:
+
+```sh
+python -m pip install ".[dev]"
+python -m ruff check .
+python -m ruff format --check .
+python -m pytest -q
 ```
 
-## Next Steps
+The [fixture evaluation](tests/wiki_evaluation.xml) records 10 search and navigation tasks.
 
-This is just the MCP server, once this is up and running on `fsaelinux`, you'll want to make a new repo, something along the lines of `FSAE-plugins`. A plugin will be the easiest way to have users access your MCP server, and allow for easy updating to add future skills or MCP's in the future.
+Set the environment variables below, then run `formula-mcp` for a local listener
+on 127.0.0.1:8000. For Compose, set the same variables or copy .env.example to
+.env, fill it in, and run docker compose up --build --wait.
+
+| Variable | Purpose |
+| --- | --- |
+| WIKIJS_BASE_URL | Wiki.js base URL reachable by the MCP process. |
+| WIKIJS_API_TOKEN | Wiki.js API token with read access to all intended pages. |
+| FORMULA_MCP_TOKEN | Separate random bearer token of at least 32 characters. Each holder can read the full wiki through the MCP. |
+| WIKIJS_ALLOW_HTTP | Defaults to false. Set to true only if the team has approved sending the Wiki.js credential over HTTP on the private network. |
+| WIKIJS_REFRESH_SECONDS | Optional search refresh interval in seconds. Default 300. |
+| FORMULA_MCP_ALLOWED_HOST | Optional exact Host header sent by the reverse proxy if it preserves the external hostname. Include its port if present. |
+| FORMULA_MCP_HOST_PORT | Optional Compose host port. Default 8000. |
+
+## Deploy on fsaelinux
+
+Use the Compose definition in this repo. The service listens on host loopback.
+Point the team's HTTPS reverse proxy at that listener, preserve the Authorization
+header and the /mcp path, and distribute the MCP bearer credential to approved
+team members. The /healthz endpoint checks process liveness.
+
+The manual GitHub Actions deployment workflow targets a Linux runner labeled
+fsaelinux and the fsaelinux GitHub environment. Set the Wiki.js and MCP tokens
+as environment secrets and the connection and proxy settings as environment
+variables. The workflow deploys from main. An authorized maintainer can also
+run the same Compose command on the host.
+
+Register the HTTPS endpoint using the environment variable that holds your MCP
+bearer credential:
+
+```sh
+codex mcp add formula-wiki --url https://your-server/mcp --bearer-token-env-var FORMULA_MCP_TOKEN
+```
+
+After deployment, verify a search, a hierarchy listing, a full page read, and
+a section read against the live wiki.
+
+## Later work
+
+Grafana, InfluxDB, Dozzle, and Altium are deferred. A future FSAE-plugins repo
+can distribute the connection setup. Any write capability belongs in a
+separate MCP server with its own least-privilege permissions.
