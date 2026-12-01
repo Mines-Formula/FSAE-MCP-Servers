@@ -13,7 +13,7 @@ services:
       FORMULA_MCP_ALLOWED_HOST: "${FORMULA_MCP_ALLOWED_HOST:-}"
     ports:
       # The host reverse proxy owns HTTPS and can reach the loopback listener.
-      - "127.0.0.1:${FORMULA_MCP_HOST_PORT:-8000}:8000"
+      - "127.0.0.1:${FORMULA_MCP_HOST_PORT:-8765}:8000"
     read_only: true
     cap_drop:
       - ALL

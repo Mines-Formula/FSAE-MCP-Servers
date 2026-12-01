@@ -46,14 +46,22 @@ on 127.0.0.1:8000. For Compose, set the same variables or copy .env.example to
 | WIKIJS_ALLOW_HTTP | Defaults to false. Set to true only if the team has approved sending the Wiki.js credential over HTTP on the private network. |
 | WIKIJS_REFRESH_SECONDS | Optional search refresh interval in seconds. Default 300. |
 | FORMULA_MCP_ALLOWED_HOST | Optional exact Host header sent by the reverse proxy if it preserves the external hostname. Include its port if present. |
-| FORMULA_MCP_HOST_PORT | Optional Compose host port. Default 8000. |
+| FORMULA_MCP_HOST_PORT | Optional Compose host port. Default 8765. |
 
 ## Deploy on fsaelinux
 
-Use the Compose definition in this repo. The service listens on host loopback.
+Use the Compose definition in this repo. By default, it publishes
+`127.0.0.1:8765` on the host and forwards to port `8000` in the container.
+The dedicated host port leaves `8000` available for MF14 Screen Designer.
+For an existing install, update any `FORMULA_MCP_HOST_PORT=8000` setting in
+`.env` or the GitHub environment to `8765` before recreating the service.
 Point the team's HTTPS reverse proxy at that listener, preserve the Authorization
 header and the /mcp path, and distribute the MCP bearer credential to approved
 team members. The /healthz endpoint checks process liveness.
+
+For SSH tunnel testing, forward your laptop port to the new host port. For
+example, keep the existing laptop URL at port `18000` with
+`ssh -N -L 127.0.0.1:18000:127.0.0.1:8765 YOUR_USERNAME@fsaelinux.mines.edu`.
 
 The manual GitHub Actions deployment workflow targets a Linux runner labeled
 fsaelinux and the fsaelinux GitHub environment. Set the Wiki.js and MCP tokens
