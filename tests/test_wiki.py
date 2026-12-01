@@ -180,6 +180,122 @@ def test_sdk_client_composes_search_browse_and_section(wiki):
     asyncio.run(check())
 
 
+def test_sdk_grep_matches_literal_article_text_and_returns_compact_evidence(wiki):
+    from formula_mcp.integrations.wiki.server import register_tools
+    from mcp import Client
+    from mcp.server import MCPServer
+
+    service, state = wiki
+    state["pages"] = {
+        1: (
+            "electrical",
+            "DAQ in the page title",
+            (
+                '<h2 id="wiring">Wiring</h2><p>DAQ, daq and DAQ2 are examples.</p>'
+                '<p>data <em>acquisition</em> uses <a href="/DAQ">the logger</a>.</p>'
+                "<p>data</p><p>acquisition</p><p>Check C++.</p>"
+                "<p>Line<br>break</p><p hidden>DAQ</p>"
+                "<tabset><template v-slot:tabs><span>Bench</span><span>Vehicle</span></template>"
+                "<template v-slot:content><div>First panel</div><div>Second panel</div>"
+                "</template></tabset>"
+                "<h3>Connectors</h3><p>Main signal</p>"
+                '<aside><h2 id="extra">Note</h2><p>Extra signal</p></aside>'
+                "<p>Back to main</p>"
+            ),
+        ),
+        2: ("restricted", "Restricted", "<p>DAQ</p>"),
+    }
+    state["denied"].add(2)
+    service.refresh_seconds = 300
+
+    async def check():
+        server = MCPServer("Fixture Wiki")
+        register_tools(server, service)
+        async with Client(server) as agent:
+
+            async def grep(**arguments):
+                result = await agent.call_tool("wiki_grep", arguments)
+                assert not result.is_error, result.content
+                return result.structured_content
+
+            matches = await grep(phrase="DAQ")
+            assert matches["match_count"] == 3
+            assert matches["page_count"] == 1
+            hit = matches["hits"][0]
+            assert hit["page"]["id"] == 1 and hit["match_count"] == 3
+            assert [item["text"] for item in hit["matches"]] == ["DAQ", "daq", "DAQ"]
+            assert all(item["anchor"] == "wiring" for item in hit["matches"])
+
+            assert (await grep(phrase="DAQ", whole_word=True))["match_count"] == 2
+            assert (await grep(phrase="DAQ", case_sensitive=True))["match_count"] == 2
+            assert (await grep(phrase="DAQ", locale="fr"))["match_count"] == 0
+            phrase = await grep(phrase="data acquisition")
+            assert phrase["match_count"] == 1
+            assert "uses the logger" in phrase["hits"][0]["matches"][0]["excerpt"]
+            assert (await grep(phrase="C++"))["match_count"] == 1
+            assert (await grep(phrase="Line break"))["match_count"] == 1
+            assert (await grep(phrase="BenchVehicle"))["match_count"] == 0
+            assert (await grep(phrase="Bench", whole_word=True))["match_count"] == 1
+            for phrase in ("Main signal", "Back to main"):
+                assert (await grep(phrase=phrase))["hits"][0]["matches"][0]["anchor"] == "wiring"
+            assert (await grep(phrase="missing"))["hits"] == []
+            assert state["reads"] == [1, 2]
+
+    asyncio.run(check())
+
+
+def test_sdk_grep_pages_matches_without_duplicates_and_rejects_stale_snapshot(wiki, monkeypatch):
+    from formula_mcp.integrations.wiki import server as wiki_server
+    from mcp import Client
+    from mcp.server import MCPServer
+
+    service, state = wiki
+    state["pages"] = {
+        1: ("a", "First", "<p>DAQ alpha. DAQ beta.</p>"),
+        2: ("b", "Second", '<h2 id="daq">DAQ heading</h2><p>DAQ gamma.</p>'),
+    }
+    service.refresh_seconds = 300
+    clock = [0]
+    monkeypatch.setattr(wiki_server, "monotonic", lambda: clock[0])
+
+    async def check():
+        server = MCPServer("Fixture Wiki")
+        wiki_server.register_tools(server, service)
+        async with Client(server) as agent:
+            first = await agent.call_tool("wiki_grep", {"phrase": "DAQ", "limit": 3})
+            assert not first.is_error, first.content
+            batch = first.structured_content
+            assert (batch["match_count"], batch["page_count"], batch["next_offset"]) == (4, 2, 3)
+            assert [hit["match_count"] for hit in batch["hits"]] == [2, 2]
+            assert [len(hit["matches"]) for hit in batch["hits"]] == [2, 1]
+
+            args = {"phrase": "DAQ", "offset": 3, "snapshot_revision": batch["snapshot_revision"]}
+            second = await agent.call_tool("wiki_grep", args)
+            assert not second.is_error, second.content
+            result = second.structured_content
+            assert result["next_offset"] is None
+            assert result["hits"][0]["matches"][0]["excerpt"] == "DAQ gamma."
+
+            count = await agent.call_tool("wiki_grep", {"phrase": "DAQ", "limit": 0})
+            assert not count.is_error, count.content
+            assert count.structured_content["match_count"] == 4
+            assert count.structured_content["hits"] == []
+            assert count.structured_content["next_offset"] is None
+
+            clock[0] = 301
+            refreshed = await agent.call_tool("wiki_grep", args)
+            assert not refreshed.is_error, refreshed.content
+            assert refreshed.structured_content == result
+
+            clock[0] = 602
+            state["denied"].add(1)
+            stale = await agent.call_tool("wiki_grep", args)
+            assert stale.is_error
+            assert "start" in stale.content[0].text.lower()
+
+    asyncio.run(check())
+
+
 def test_sdk_page_reads_cap_oversized_requests_and_allow_continuation(wiki):
     from formula_mcp.integrations.wiki.server import register_tools
     from mcp import Client

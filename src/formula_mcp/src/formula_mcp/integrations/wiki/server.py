@@ -1,6 +1,7 @@
 """Wiki workflows and their read-only MCP tool registrations."""
 
 import asyncio
+import json
 import re
 from dataclasses import dataclass
 from hashlib import sha256
@@ -12,11 +13,21 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from .client import PageUnavailable, WikiClient, WikiError
-from .content import parse_document
-from .models import PageRecord, ReadResult, SearchHit, SearchResult, TreeEntry, TreeResult
+from .content import TextBlock, parse_document
+from .grep import scan_pages
+from .models import (
+    GrepResult,
+    PageRecord,
+    ReadResult,
+    SearchHit,
+    SearchResult,
+    TreeEntry,
+    TreeResult,
+)
 
 WORDS = re.compile(r"[^\W_]+")
 MAX_READ_CHARS = 16_000
+MAX_GREP_MATCHES = 100
 READ_ONLY = ToolAnnotations(
     readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
 )
@@ -33,17 +44,19 @@ class IndexedPage:
     headings: tuple[str, ...]
     text: str
     terms: frozenset[str]
+    blocks: tuple[TextBlock, ...]
 
     @staticmethod
     async def build(client: WikiClient, record: PageRecord) -> "IndexedPage":
         html = await client.page(record)
-        document = parse_document(html, record.reference(client.base_url).url)
+        document = parse_document(html, record.reference(client.base_url).url, index_blocks=True)
         return IndexedPage(
             record,
             " ".join(tokens(record.title)),
             tuple(" ".join(tokens(heading.title)) for heading in document.headings),
             document.body_text,
             frozenset(tokens(f"{record.title} {document.body_text}")),
+            document.blocks,
         )
 
     def rank(self, query: tuple[str, ...]) -> tuple[int, ...]:
@@ -74,18 +87,24 @@ class IndexedPage:
         )
 
 
+@dataclass(frozen=True)
+class WikiSnapshot:
+    pages: dict[int, IndexedPage]
+    revision: str
+
+
 class WikiService:
     def __init__(self, client: WikiClient, refresh_seconds: int):
         self.client = client
         self.refresh_seconds = refresh_seconds
-        self._index: dict[int, IndexedPage] = {}
+        self._snapshot = WikiSnapshot({}, "")
         self._expires = float("-inf")
         self._refresh_lock = asyncio.Lock()
 
-    async def _search_index(self) -> dict[int, IndexedPage]:
+    async def _search_index(self) -> WikiSnapshot:
         async with self._refresh_lock:
             if monotonic() < self._expires:
-                return self._index
+                return self._snapshot
 
             records = await self.client.catalog()
             slots = asyncio.Semaphore(8)
@@ -114,18 +133,27 @@ class WikiService:
                 raise WikiError(
                     "Wiki.js denied read access to all catalog pages. Check the reader credential."
                 )
-            self._index = updated
+            # A refresh with the same visible content should preserve grep continuations.
+            revision = sha256()
+            for page_id in sorted(updated):
+                page = updated[page_id]
+                revision.update(page.record.model_dump_json().encode())
+                for block in page.blocks:
+                    revision.update(
+                        json.dumps((block.text, block.anchor), ensure_ascii=False).encode()
+                    )
+            self._snapshot = WikiSnapshot(updated, revision.hexdigest())
             self._expires = monotonic() + self.refresh_seconds
-            return updated
+            return self._snapshot
 
     async def search(self, query: str, limit: int, locale: str | None = None) -> SearchResult:
         terms = tokens(query)
         if not terms:
             raise WikiError("Enter search text with at least one letter or number.")
-        index = await self._search_index()
+        snapshot = await self._search_index()
         matching = [
             page
-            for page in index.values()
+            for page in snapshot.pages.values()
             if (locale is None or page.record.locale == locale) and page.terms.issuperset(terms)
         ]
         matching.sort(key=lambda page: (page.record.locale, page.record.path))
@@ -139,8 +167,47 @@ class WikiService:
             ]
         )
 
+    async def grep(
+        self,
+        phrase: str,
+        case_sensitive: bool,
+        whole_word: bool,
+        locale: str | None,
+        offset: int,
+        limit: int,
+        snapshot_revision: str | None,
+    ) -> GrepResult:
+        literal = " ".join(phrase.split())
+        if not literal:
+            raise WikiError("Enter a nonempty literal phrase.")
+        if offset and snapshot_revision is None:
+            raise WikiError("Continue with next_offset and snapshot_revision from wiki_grep.")
+        snapshot = await self._search_index()
+        # Continuations are valid only for the same snapshot and the same search filters.
+        identity = repr((snapshot.revision, literal, case_sensitive, whole_word, locale))
+        current_revision = sha256(identity.encode()).hexdigest()
+        if snapshot_revision is not None and snapshot_revision != current_revision:
+            raise WikiError("The wiki snapshot or search changed. Start again from offset 0.")
+        pattern = re.escape(literal)
+        if whole_word:
+            pattern = rf"(?<!\w){pattern}(?!\w)"
+        pages = (
+            page
+            for page in snapshot.pages.values()
+            if locale is None or page.record.locale == locale
+        )
+        return await asyncio.to_thread(
+            scan_pages,
+            pages,
+            self.client.base_url,
+            re.compile(pattern, 0 if case_sensitive else re.IGNORECASE),
+            offset,
+            limit,
+            current_revision,
+        )
+
     async def browse(self, path: str, locale: str, offset: int, limit: int) -> TreeResult:
-        catalog = [page.record for page in (await self._search_index()).values()]
+        catalog = [page.record for page in (await self._search_index()).pages.values()]
         parent = path.strip("/")
         prefix = f"{parent}/" if parent else ""
         entries: dict[str, TreeEntry] = {}
@@ -219,8 +286,46 @@ def register_tools(mcp: MCPServer, wiki: WikiService) -> None:
         ]
         | None = None,
     ) -> SearchResult:
-        """Find pages by title, heading and text. Results contain page IDs, links and excerpts."""
+        """Rank pages by keywords. For all occurrences of literal text, use wiki_grep."""
         return await wiki.search(query, limit, locale)
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    async def wiki_grep(
+        phrase: Annotated[
+            str,
+            Field(min_length=1, max_length=200, description="Literal text to find, such as DAQ"),
+        ],
+        case_sensitive: bool = False,
+        whole_word: bool = False,
+        locale: Annotated[str, Field(min_length=1, max_length=32)] | None = None,
+        offset: Annotated[int, Field(ge=0, description="Use the previous next_offset")] = 0,
+        limit: Annotated[
+            int,
+            Field(
+                ge=0,
+                description=f"Maximum matching snippets, up to {MAX_GREP_MATCHES}. 0 counts only.",
+            ),
+        ] = 50,
+        snapshot_revision: Annotated[
+            str, Field(max_length=64, description="Use the previous wiki_grep snapshot_revision")
+        ]
+        | None = None,
+    ) -> GrepResult:
+        """Find, count, and cite every occurrence of a word or literal phrase across published articles.
+
+        Use this for wiki-wide grep, exact phrase matching, and occurrence counts. Results
+        include page links and short snippets. If next_offset is null, the match list is complete.
+        Continue with next_offset and snapshot_revision. Read full pages only for extra context.
+        """
+        return await wiki.grep(
+            phrase,
+            case_sensitive,
+            whole_word,
+            locale,
+            offset,
+            min(limit, MAX_GREP_MATCHES),
+            snapshot_revision,
+        )
 
     @mcp.tool(annotations=READ_ONLY, structured_output=True)
     async def wiki_browse_hierarchy(
@@ -255,7 +360,7 @@ def register_tools(mcp: MCPServer, wiki: WikiService) -> None:
             ),
         ] = 8_000,
         revision: Annotated[
-            str, Field(max_length=100, description="Revision from the preceding chunk")
+            str, Field(max_length=100, description="Revision from a previous wiki_read_page chunk")
         ]
         | None = None,
     ) -> ReadResult:

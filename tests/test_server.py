@@ -49,6 +49,7 @@ def test_http_guards_mcp_and_returns_read_only_tools():
             tools = response.json()["result"]["tools"]
             assert {tool["name"] for tool in tools} == {
                 "wiki_search_pages",
+                "wiki_grep",
                 "wiki_browse_hierarchy",
                 "wiki_read_page",
             }

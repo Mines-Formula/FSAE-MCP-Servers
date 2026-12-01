@@ -4,12 +4,48 @@ from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from bs4.element import CData, NavigableString, TemplateString
 from markdownify import MarkdownConverter
 
 from .client import WikiError
 from .models import Heading
+
+TEXT_TYPES = (NavigableString, CData, TemplateString)
+HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+HEADING_SCOPES = {"article", "aside", "blockquote", "details", "nav", "section"}
+BLOCK_TAGS = {
+    *HEADING_SCOPES,
+    "address",
+    "caption",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "figcaption",
+    "figure",
+    "footer",
+    "header",
+    "hr",
+    "li",
+    "main",
+    "ol",
+    "p",
+    "pre",
+    "summary",
+    "table",
+    "tabset",
+    "td",
+    "th",
+    "tr",
+    "ul",
+}
+
+
+@dataclass(frozen=True)
+class TextBlock:
+    text: str
+    anchor: str | None
 
 
 @dataclass(frozen=True)
@@ -18,6 +54,7 @@ class Document:
     body_text: str
     headings: tuple[Heading, ...]
     sections: tuple[str, ...]
+    blocks: tuple[TextBlock, ...]
 
     def select(self, selector: str) -> tuple[Heading, str]:
         # Anchors take precedence over an exact title and disambiguate repeated headings.
@@ -42,6 +79,63 @@ class Document:
         return self.headings[start], "".join(self.sections[start:end]).strip()
 
 
+def heading_anchor(tag: Tag) -> str | None:
+    # Wiki.js renders anchors either on the heading or on a child link.
+    child = tag.find("a", id=True) or tag.find("a", href=lambda href: href and href.startswith("#"))
+    anchor = tag.get("id") or (child.get("id") if child else None)
+    if not anchor and child and child.get("href", "").startswith("#"):
+        anchor = child["href"][1:]
+    return anchor
+
+
+def article_blocks(soup: BeautifulSoup, tab_boundaries: set[int]) -> tuple[TextBlock, ...]:
+    blocks: list[TextBlock] = []
+    fragments: list[str] = []
+    headings: list[tuple[int, str]] = []
+
+    def flush() -> None:
+        text = " ".join("".join(fragments).split())
+        if text:
+            blocks.append(TextBlock(text, headings[-1][1] if headings else None))
+        fragments.clear()
+
+    def visit(tag: Tag) -> None:
+        if tag.has_attr("hidden"):
+            return
+        if tag.name == "br":
+            fragments.append(" ")
+            return
+        boundary = tag.name in BLOCK_TAGS or tag.name in HEADING_TAGS or id(tag) in tab_boundaries
+        if boundary:
+            flush()
+        outer_headings = headings.copy() if tag.name in HEADING_SCOPES else None
+        if tag.name in HEADING_TAGS:
+            level = int(tag.name[1])
+            while headings and headings[-1][0] >= level:
+                headings.pop()
+            if anchor := heading_anchor(tag):
+                headings.append((level, anchor))
+        for child in tag.children:
+            if isinstance(child, Tag):
+                visit(child)
+            elif type(child) in TEXT_TYPES:
+                split_tab = id(child) in tab_boundaries
+                if split_tab:
+                    flush()
+                fragments.append(str(child))
+                if split_tab:
+                    flush()
+        if boundary:
+            flush()
+        if outer_headings is not None:
+            headings[:] = outer_headings
+
+    # Keep inline fragments together, but avoid finding phrases across unrelated blocks.
+    visit(soup)
+    flush()
+    return tuple(blocks)
+
+
 class SectionConverter(MarkdownConverter):
     def __init__(self, marker: str):
         super().__init__(heading_style="atx", bullets="-")
@@ -52,30 +146,26 @@ class SectionConverter(MarkdownConverter):
         markdown = super().convert_hN(n, el, text, parent_tags)
         if not markdown.strip() or "_inline" in parent_tags:
             return markdown
-        # Wiki.js renders anchors either on the heading or on a child link.
-        child_anchor = el.find("a", id=True) or el.find(
-            "a", href=lambda href: href and href.startswith("#")
-        )
-        anchor = el.get("id") or (child_anchor.get("id") if child_anchor else None)
-        if not anchor and child_anchor and child_anchor.get("href", "").startswith("#"):
-            anchor = child_anchor["href"][1:]
         title = el.get_text(" ", strip=True)
-        self.headings.append(Heading(title=title, anchor=anchor, level=n))
+        self.headings.append(Heading(title=title, anchor=heading_anchor(el), level=n))
         return f"\n\n{self.marker}{markdown}"
 
 
-def parse_document(html: str, page_url: str) -> Document:
+def parse_document(html: str, page_url: str, *, index_blocks: bool = False) -> Document:
     soup = BeautifulSoup(html, "html.parser")
+    tab_boundaries: set[int] = set()
     # Wiki.js tabsets use Vue templates for visible labels and panels.
     for tag in soup.find_all("template"):
         if "v-slot:tabs" in tag.attrs or "v-slot:content" in tag.attrs:
+            if index_blocks:
+                tab_boundaries.update(id(child) for child in tag.children)
             tag.unwrap()
     for anchor in soup.select("a.toc-anchor"):
         heading = anchor.parent
         href = anchor.get("href", "")
         if (
             heading
-            and heading.name in {"h1", "h2", "h3", "h4", "h5", "h6"}
+            and heading.name in HEADING_TAGS
             and not heading.get("id")
             and href.startswith("#")
         ):
@@ -107,9 +197,8 @@ def parse_document(html: str, page_url: str) -> Document:
     return Document(
         markdown="".join(parts).strip(),
         # Unwrapped tab text retains BeautifulSoup's TemplateString type.
-        body_text=" ".join(
-            soup.get_text(" ", strip=True, types=(NavigableString, CData, TemplateString)).split()
-        ),
+        body_text=" ".join(soup.get_text(" ", strip=True, types=TEXT_TYPES).split()),
         headings=tuple(converter.headings),
         sections=tuple(parts[1:]),
+        blocks=article_blocks(soup, tab_boundaries) if index_blocks else (),
     )

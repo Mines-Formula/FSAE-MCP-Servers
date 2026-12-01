@@ -36,6 +36,26 @@ class SearchResult(BaseModel):
     hits: list[SearchHit]
 
 
+class GrepMatch(BaseModel):
+    text: str
+    excerpt: str
+    anchor: str | None
+
+
+class GrepPage(BaseModel):
+    page: PageRef
+    match_count: int
+    matches: list[GrepMatch]
+
+
+class GrepResult(BaseModel):
+    match_count: int
+    page_count: int
+    hits: list[GrepPage]
+    next_offset: int | None
+    snapshot_revision: str
+
+
 class TreeEntry(BaseModel):
     path: str
     page: PageRef | None

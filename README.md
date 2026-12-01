@@ -11,15 +11,42 @@ and container stay under the wiki maintainer's control.
 | Tool | Use |
 | --- | --- |
 | wiki_search_pages | Find pages by keyword across titles, headings, and body text. Results include a page ID, original link, and excerpt. |
+| wiki_grep | Find every literal occurrence in published article text. Returns counts and short snippets grouped by page, with links and heading anchors when available. |
 | wiki_browse_hierarchy | List immediate pages and branches under a path. Start with an empty path and use the returned locales as needed. |
 | wiki_read_page | Read a current page by ID, or select a section by exact title or anchor. Use next_offset and revision to continue a long result. |
 
-Search and browsing share a small in-memory snapshot of published pages that
-the Wiki.js reader can open. The first browse or search loads the rendered
+Search, grep, and browsing share a small in-memory snapshot of published pages
+that the Wiki.js reader can open. The first browse, grep, or search loads the rendered
 pages, and the next request after the refresh interval rebuilds the snapshot
 to pick up changes in content or visibility. A page read fetches the current
 content directly. Drafts, personal pages, and pages denied by Wiki.js are
 excluded.
+
+### Find every occurrence of a word or phrase
+
+Ask Codex to use `wiki_grep` for a wiki-wide occurrence search. For example:
+
+> Use `wiki_grep` to find every occurrence of `DAQ`. Give me the total and
+> group the matching snippets by page with links.
+
+The default is a case-insensitive substring match. Set `whole_word: true`
+to count standalone terms, or `case_sensitive: true` to match capitalization.
+For a multi-word phrase, grep normalizes whitespace within a text block,
+including inline formatting. It counts non-overlapping matches in article
+text, headings, and code. Page titles, link destinations, and navigation
+elements outside the article are excluded. Use ranked search when the page
+title or related keywords matter.
+
+The response includes `match_count` and `page_count` for the entire query.
+Each page group shows that page's total match count and the snippets in the
+current batch. By default the tool returns up to 50 snippets, with a maximum of
+100 per call. Use `limit: 0` for counts without snippets.
+
+When `next_offset` is present, pass it as `offset` on another `wiki_grep` call,
+with the returned `snapshot_revision` and the same phrase and filters. A
+null `next_offset` marks the last batch. If the wiki or query changed since
+the last batch, restart from offset zero. A page read is useful when you need
+context beyond the matched snippets.
 
 ## Local setup
 
@@ -192,6 +219,9 @@ endpoint you set up. This test uses a known team wiki result:
 Look for successful calls to `wiki_search_pages`, `wiki_read_page`, and
 `wiki_browse_hierarchy`. Read requests return a `next_offset` and a
 `revision` when more content is available. Pass both back to continue.
+
+Also try the [wiki-wide grep example](#find-every-occurrence-of-a-word-or-phrase).
+Check that Codex calls `wiki_grep` and can report counts and snippets directly.
 
 | Symptom | What to check |
 | --- | --- |
