@@ -21,22 +21,206 @@ to pick up changes in content or visibility. A page read fetches the current
 content directly. Drafts, personal pages, and pages denied by Wiki.js are
 excluded.
 
-## Run locally
+## Local setup
 
-Install Python 3.12 or later and run:
+Use [the team server](#connect-your-laptop-to-fsaelinux) for day-to-day testing.
+Use [a local container](#run-the-mcp-container-on-your-laptop) when you need to
+test changes to the MCP itself. The commands below use Bash, including Git Bash
+on Windows. In Windows PowerShell, use `curl.exe` for the health check.
 
-```sh
+### Connect your laptop to fsaelinux
+
+You need Codex CLI, SSH access to `fsaelinux`, a campus or GlobalProtect
+connection, and the MCP bearer token from a maintainer. The Wiki.js API token
+stays with the running MCP service.
+
+1. In a **local terminal on your laptop**, open the tunnel. Replace
+   `YOUR_SSH_USERNAME` with your server login and leave this terminal open.
+
+   ```bash
+   ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18000:127.0.0.1:8765 YOUR_SSH_USERNAME@fsaelinux.mines.edu
+   ```
+
+2. Open a second local terminal and check the tunnel. A healthy process
+   returns `{"status":"ok"}`.
+
+   ```bash
+   curl --max-time 5 -fsS http://127.0.0.1:18000/healthz
+   ```
+
+3. Register the endpoint once. Use `codex mcp get formula-wiki` to check an
+   existing registration. If it already points to this URL and uses the
+   bearer-token environment variable or the Windows helper below, reuse it.
+
+   ```bash
+   codex mcp add formula-wiki --url http://127.0.0.1:18000/mcp --bearer-token-env-var FORMULA_MCP_TOKEN
+   ```
+
+4. If you use the Windows helper below, start a fresh Codex session. For the
+   bearer-token environment method, run the first line below by itself. Paste the
+   value of `FORMULA_MCP_TOKEN` at the hidden prompt and press Enter. Run the
+   second line in the same terminal to start a fresh Codex process with that
+   value in its environment.
+
+   ```bash
+   IFS= read -r -s -p 'Paste FORMULA_MCP_TOKEN: ' FORMULA_MCP_TOKEN
+   FORMULA_MCP_TOKEN="$FORMULA_MCP_TOKEN" codex
+   ```
+
+   A Codex window that is already open keeps its existing environment. If a
+   fresh session still reports a missing variable, the Windows SSH helper
+   below can provide the header when Codex starts the connection.
+
+### Optional Windows credential helper for fsaelinux
+
+Use this if you are authorized to read the running MCP container's environment
+over SSH and your Codex build supports `http_headers_helper`. It was tested
+with Codex CLI 0.172.0. The helper fetches the current bearer over SSH and
+passes it to Codex through stdout. Keep the helper in your local Codex directory
+and let Codex invoke it so the credential stays out of your terminal and config.
+It requires Python 3 and an SSH key that works in batch mode.
+
+1. Save the following as `~/.codex/formula-wiki-http-auth.py`. Replace
+   `YOUR_SSH_USERNAME` with your server login.
+
+   ```python
+   import json
+   import re
+   import subprocess
+
+   result = subprocess.run(
+       [
+           r"C:\Windows\System32\OpenSSH\ssh.exe",
+           "-T",
+           "-o",
+           "BatchMode=yes",
+           "-o",
+           "StrictHostKeyChecking=yes",
+           "-o",
+           "ConnectTimeout=5",
+           "YOUR_SSH_USERNAME@fsaelinux.mines.edu",
+           "docker exec formula-mcp-formula-mcp-1 printenv FORMULA_MCP_TOKEN",
+       ],
+       capture_output=True,
+       text=True,
+       timeout=8,
+   )
+   token = result.stdout.strip()
+   if result.returncode or not re.fullmatch(r"[!-~]{32,}", token):
+       raise SystemExit("Could not fetch the Formula Wiki MCP credential over SSH.")
+   print(json.dumps({"Authorization": "Bearer " + token}))
+   ```
+
+2. In `~/.codex/config.toml`, replace the existing
+   `[mcp_servers.formula-wiki]` entry with the following. Replace both paths
+   with your actual paths. Run `python -c "import sys; print(sys.executable)"`
+   to find the Python executable.
+
+   ```toml
+   [mcp_servers.formula-wiki]
+   url = "http://127.0.0.1:18000/mcp"
+   http_headers_helper = '"C:\path\to\python.exe" "C:\Users\YOUR_WINDOWS_USERNAME\.codex\formula-wiki-http-auth.py"'
+   ```
+
+3. Keep the tunnel open and start a fresh Codex session. You can now start
+   Codex without exporting a token.
+
+### Run the MCP container on your laptop
+
+You need Docker with Compose, a connection to Wiki.js from Docker, and a
+read-only Wiki.js API token. A Wiki.js admin must enable **Administration →
+API Access** and issue a token with page-read access to the intended published
+pages. [Wiki.js API setup](https://docs.requarks.io/dev/api)
+
+1. From the repo root, create a local `.env` from the template. The conditional
+   copy preserves an existing file. Open it in your editor, such as `nvim .env`.
+
+   ```bash
+   umask 077
+   [ -f .env ] || cp .env.example .env
+   ```
+
+2. Fill in the three required values. Generate a separate MCP bearer token
+   with `openssl rand -hex 32` and paste the output into the local file. For
+   `WIKIJS_BASE_URL`, use the base URL with no `/graphql` suffix. The
+   example uses the team wiki's HTTP address. Use an HTTPS address if one is
+   available, or set `WIKIJS_ALLOW_HTTP=true` for HTTP only when the team has
+   approved sending the Wiki.js credential over that private connection.
+
+   ```dotenv
+   WIKIJS_BASE_URL=http://fsaelinux.mines.edu:4000
+   WIKIJS_API_TOKEN=<read-only Wiki.js API token>
+   FORMULA_MCP_TOKEN=<your generated MCP bearer token>
+   WIKIJS_ALLOW_HTTP=true
+   FORMULA_MCP_HOST_PORT=8765
+   ```
+
+   Keep `.env` local to the machine running Compose. Git ignores it.
+
+3. Validate the configuration without printing the tokens, then build and
+   start the service.
+
+   ```bash
+   docker compose config --quiet && docker compose up --build --detach --wait
+   curl --max-time 5 -fsS http://127.0.0.1:8765/healthz
+   ```
+
+4. Register the laptop container under a separate name so you can keep the
+   team-server registration. At the hidden prompt, use the MCP bearer token
+   you generated for your local container. Run each line separately.
+
+   ```bash
+   codex mcp add formula-wiki-local --url http://127.0.0.1:8765/mcp --bearer-token-env-var FORMULA_MCP_TOKEN
+   IFS= read -r -s -p 'Paste the local FORMULA_MCP_TOKEN: ' FORMULA_MCP_TOKEN
+   FORMULA_MCP_TOKEN="$FORMULA_MCP_TOKEN" codex
+   ```
+
+   If you set a different host port in `.env`, use that port for both the
+   health check and the Codex URL. When you're done with the laptop container,
+   stop it from the same repo with `docker compose down`.
+
+### Verify the wiki tools in Codex
+
+Ask Codex to use `formula-wiki` or `formula-wiki-local`, depending on which
+endpoint you set up. This test uses a known team wiki result:
+
+> Use the Formula Wiki MCP to search for `all the data` and show the top
+> three results with links. Open `AllYouNeedToKnowATD5`, list its headings,
+> and read one section. Then browse the wiki root and find the branch that
+> contains that page.
+
+Look for successful calls to `wiki_search_pages`, `wiki_read_page`, and
+`wiki_browse_hierarchy`. Read requests return a `next_offset` and a
+`revision` when more content is available. Pass both back to continue.
+
+| Symptom | What to check |
+| --- | --- |
+| Compose reports a missing variable | Use a populated `.env` next to `compose.yml` and run `docker compose config --quiet`. |
+| Laptop health check fails | For fsaelinux, confirm the VPN and the SSH tunnel to port `8765`. For laptop Compose, run `docker compose ps`. |
+| Health works but Codex reports `401` or a missing token | Check the registration with `codex mcp get NAME`. Start a fresh process with the current `FORMULA_MCP_TOKEN`, or check SSH batch-mode access if using the Windows helper. |
+| Codex connects but the wiki tool reports a catalog failure | Check that Wiki.js API Access is enabled and that `WIKIJS_API_TOKEN` is current. The Wiki.js URL must resolve from the MCP container. |
+| An exact search returns zero results | Try keywords with spaces, such as `all the data`. A successful tool call may return an empty result list. |
+
+`/healthz` checks that the MCP process is reachable. A successful wiki tool
+call also exercises MCP authentication and the upstream Wiki.js connection.
+
+### Develop without Docker
+
+Install Python 3.12 or later, then install the repo and run the checks:
+
+```bash
 python -m pip install ".[dev]"
 python -m ruff check .
 python -m ruff format --check .
 python -m pytest -q
 ```
 
-The [fixture evaluation](tests/wiki_evaluation.xml) records 10 search and navigation tasks.
+The [fixture evaluation](tests/wiki_evaluation.xml) records 10 search and
+navigation tasks. To run the Python service directly, set the required
+environment variables in the shell and run `formula-mcp`. It listens on
+`127.0.0.1:8000`. Its settings come from the process environment.
 
-Set the environment variables below, then run `formula-mcp` for a local listener
-on 127.0.0.1:8000. For Compose, set the same variables or copy .env.example to
-.env, fill it in, and run docker compose up --build --wait.
+### Environment variables
 
 | Variable | Purpose |
 | --- | --- |
