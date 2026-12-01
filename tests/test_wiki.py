@@ -180,6 +180,41 @@ def test_sdk_client_composes_search_browse_and_section(wiki):
     asyncio.run(check())
 
 
+def test_sdk_page_reads_cap_oversized_requests_and_allow_continuation(wiki):
+    from formula_mcp.integrations.wiki.server import register_tools
+    from mcp import Client
+    from mcp.server import MCPServer
+
+    service, state = wiki
+    content = "0123456789" * 2100
+    state["pages"][2] = ("electrical/daq/checkout", "DAQ Checkout", f"<p>{content}</p>")
+
+    async def check():
+        server = MCPServer("Fixture Wiki")
+        register_tools(server, service)
+        async with Client(server) as agent:
+            first = await agent.call_tool("wiki_read_page", {"page_id": 2, "limit": 20_000})
+            assert not first.is_error, first.content
+            chunk = first.structured_content
+            assert chunk["next_offset"] == 16_000
+            assert len(chunk["content"]) == 16_000
+
+            second = await agent.call_tool(
+                "wiki_read_page",
+                {
+                    "page_id": 2,
+                    "offset": chunk["next_offset"],
+                    "revision": chunk["revision"],
+                    "limit": 20_000,
+                },
+            )
+            assert not second.is_error, second.content
+            assert second.structured_content["next_offset"] is None
+            assert chunk["content"] + second.structured_content["content"] == content
+
+    asyncio.run(check())
+
+
 def test_continue_requires_same_revision_when_supplied(wiki):
     service, state = wiki
     state["pages"][2] = ("electrical/daq/checkout", "DAQ Checkout", "<p>Different.</p>")

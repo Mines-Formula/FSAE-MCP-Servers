@@ -16,6 +16,7 @@ from .content import parse_document
 from .models import PageRecord, ReadResult, SearchHit, SearchResult, TreeEntry, TreeResult
 
 WORDS = re.compile(r"[^\W_]+")
+MAX_READ_CHARS = 16_000
 READ_ONLY = ToolAnnotations(
     readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
 )
@@ -247,7 +248,11 @@ def register_tools(mcp: MCPServer, wiki: WikiService) -> None:
             int, Field(ge=0, description="Start at 0 or use the preceding next_offset")
         ] = 0,
         limit: Annotated[
-            int, Field(ge=256, le=16_000, description="Maximum Markdown characters per response")
+            int,
+            Field(
+                ge=256,
+                description=f"Requested Markdown characters per response, capped at {MAX_READ_CHARS}.",
+            ),
         ] = 8_000,
         revision: Annotated[
             str, Field(max_length=100, description="Revision from the preceding chunk")
@@ -255,4 +260,4 @@ def register_tools(mcp: MCPServer, wiki: WikiService) -> None:
         | None = None,
     ) -> ReadResult:
         """Read current Markdown, or one section including its subsections. Continue with next_offset."""
-        return await wiki.read(page_id, section, offset, limit, revision)
+        return await wiki.read(page_id, section, offset, min(limit, MAX_READ_CHARS), revision)
