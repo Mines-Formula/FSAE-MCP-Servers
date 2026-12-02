@@ -2,7 +2,10 @@
 
 import asyncio
 import json
+import logging
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from hashlib import sha256
 from time import monotonic
@@ -26,6 +29,7 @@ from .models import (
 )
 
 WORDS = re.compile(r"[^\W_]+")
+logger = logging.getLogger(__name__)
 MAX_READ_CHARS = 16_000
 MAX_GREP_MATCHES = 100
 READ_ONLY = ToolAnnotations(
@@ -49,7 +53,13 @@ class IndexedPage:
     @staticmethod
     async def build(client: WikiClient, record: PageRecord) -> "IndexedPage":
         html = await client.page(record)
-        document = parse_document(html, record.reference(client.base_url).url, index_blocks=True)
+        return await asyncio.to_thread(
+            IndexedPage.from_html, record, html, record.reference(client.base_url).url
+        )
+
+    @staticmethod
+    def from_html(record: PageRecord, html: str, url: str) -> "IndexedPage":
+        document = parse_document(html, url, index_blocks=True)
         return IndexedPage(
             record,
             " ".join(tokens(record.title)),
@@ -92,6 +102,17 @@ class WikiSnapshot:
     pages: dict[int, IndexedPage]
     revision: str
 
+    @classmethod
+    def from_pages(cls, pages: dict[int, IndexedPage]) -> "WikiSnapshot":
+        # A refresh with the same visible content preserves grep continuations.
+        revision = sha256()
+        for page_id in sorted(pages):
+            page = pages[page_id]
+            revision.update(page.record.model_dump_json().encode())
+            for block in page.blocks:
+                revision.update(json.dumps((block.text, block.anchor), ensure_ascii=False).encode())
+        return cls(pages, revision.hexdigest())
+
 
 class WikiService:
     def __init__(self, client: WikiClient, refresh_seconds: int):
@@ -102,10 +123,45 @@ class WikiService:
         self._refresh_lock = asyncio.Lock()
 
     async def _search_index(self) -> WikiSnapshot:
-        async with self._refresh_lock:
-            if monotonic() < self._expires:
-                return self._snapshot
+        if self.refresh_seconds == 0:
+            return await self._refresh_index()
+        if monotonic() >= self._expires:
+            raise WikiError("The wiki index is temporarily unavailable. Try again shortly.")
+        return self._snapshot
 
+    @asynccontextmanager
+    async def snapshot_lifespan(self) -> AsyncIterator[None]:
+        if self.refresh_seconds == 0:
+            yield
+            return
+
+        initial_delay = await self._refresh_and_get_delay()
+        worker = asyncio.create_task(self._maintain_snapshot(initial_delay))
+        try:
+            yield
+        finally:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
+
+    async def _maintain_snapshot(self, delay: float) -> None:
+        while True:
+            await asyncio.sleep(delay)
+            delay = await self._refresh_and_get_delay()
+
+    async def _refresh_and_get_delay(self) -> float:
+        try:
+            await self._refresh_index()
+        except WikiError as exc:
+            logger.warning("Wiki snapshot refresh failed; will retry: %s", exc)
+        except Exception as exc:  # noqa: BLE001 - keep the refresh worker alive after parser failures
+            logger.error("Wiki snapshot refresh failed with %s; will retry", type(exc).__name__)
+        else:
+            return self.refresh_seconds * 0.8
+        return min(5, self.refresh_seconds * 0.2)
+
+    async def _refresh_index(self) -> WikiSnapshot:
+        async with self._refresh_lock:
             records = await self.client.catalog()
             slots = asyncio.Semaphore(8)
 
@@ -133,16 +189,7 @@ class WikiService:
                 raise WikiError(
                     "Wiki.js denied read access to all catalog pages. Check the reader credential."
                 )
-            # A refresh with the same visible content should preserve grep continuations.
-            revision = sha256()
-            for page_id in sorted(updated):
-                page = updated[page_id]
-                revision.update(page.record.model_dump_json().encode())
-                for block in page.blocks:
-                    revision.update(
-                        json.dumps((block.text, block.anchor), ensure_ascii=False).encode()
-                    )
-            self._snapshot = WikiSnapshot(updated, revision.hexdigest())
+            self._snapshot = await asyncio.to_thread(WikiSnapshot.from_pages, updated)
             self._expires = monotonic() + self.refresh_seconds
             return self._snapshot
 

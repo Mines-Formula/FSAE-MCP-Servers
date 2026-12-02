@@ -1,5 +1,7 @@
 """Read-only transport for the Wiki.js catalog and published page views."""
 
+import asyncio
+
 import httpx2
 from bs4 import BeautifulSoup
 from mcp.server.mcpserver.exceptions import ToolError
@@ -81,8 +83,12 @@ class WikiClient:
                 "Could not read the Wiki.js page. Check the upstream URL and network."
             ) from None
 
+        return await asyncio.to_thread(self._article_html, response.text, record)
+
+    @staticmethod
+    def _article_html(html: str, record: PageRecord) -> str:
         # Read the article slot. Navigation, comments, and wrapper metadata do not enter the index.
-        soup = BeautifulSoup(response.text, "html.parser")
+        soup = BeautifulSoup(html, "html.parser")
         page = soup.select_one("#root > page")
         if page is None:
             raise WikiError(

@@ -3,6 +3,7 @@ import json
 
 import httpx2
 import pytest
+from formula_mcp.integrations.wiki import server as wiki_server
 from formula_mcp.integrations.wiki.client import WikiClient, WikiError
 from formula_mcp.integrations.wiki.server import WikiService
 
@@ -144,6 +145,94 @@ def test_failed_refresh_does_not_serve_stale_search_content(wiki):
     asyncio.run(check())
 
 
+def test_managed_snapshot_refreshes_without_blocking_grep(wiki, monkeypatch):
+    service, state = wiki
+    service.refresh_seconds = 1
+    clock = [0]
+    monkeypatch.setattr(wiki_server, "monotonic", lambda: clock[0])
+    catalog = service.client.catalog
+
+    async def check():
+        refreshing = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+
+        async def controlled_catalog():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                refreshing.set()
+                await release.wait()
+            return await catalog()
+
+        monkeypatch.setattr(service.client, "catalog", controlled_catalog)
+
+        async def grep():
+            return await asyncio.wait_for(service.grep("DAQ", False, False, None, 0, 10, None), 0.5)
+
+        async with service.snapshot_lifespan():
+            assert calls == 1
+            first = await grep()
+            assert first.match_count == 2
+            await asyncio.wait_for(refreshing.wait(), 3)
+            assert (await grep()).snapshot_revision == first.snapshot_revision
+            state["denied"].add(3)
+            clock[0] = 1
+            with pytest.raises(WikiError, match="index is temporarily unavailable"):
+                await grep()
+            assert calls == 2
+            release.set()
+            async with asyncio.timeout(2):
+                while True:
+                    try:
+                        updated = await grep()
+                    except WikiError:
+                        await asyncio.sleep(0.01)
+                    else:
+                        break
+            assert updated.match_count == 0
+            assert updated.snapshot_revision != first.snapshot_revision
+            assert calls == 2
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("failure", [WikiError("upstream unavailable"), RecursionError()])
+def test_managed_snapshot_retries_startup_failure_and_cancels_refresh(wiki, monkeypatch, failure):
+    service, _ = wiki
+    service.refresh_seconds = 1
+    catalog = service.client.catalog
+
+    async def check():
+        retry_started = asyncio.Event()
+        retry_cancelled = asyncio.Event()
+        calls = 0
+
+        async def failing_catalog():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise failure
+            if calls == 2:
+                return await catalog()
+            retry_started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                retry_cancelled.set()
+
+        monkeypatch.setattr(service.client, "catalog", failing_catalog)
+        async with service.snapshot_lifespan():
+            assert calls == 1
+            with pytest.raises(WikiError, match="index is temporarily unavailable"):
+                await asyncio.wait_for(service.search("DAQ", 5), 0.5)
+            await asyncio.wait_for(retry_started.wait(), 3)
+            assert (await service.search("DAQ", 5)).hits
+        assert retry_cancelled.is_set()
+
+    asyncio.run(check())
+
+
 def test_scope_error_omits_upstream_detail(wiki):
     service, state = wiki
     state["denied"].add(2)
@@ -209,6 +298,7 @@ def test_sdk_grep_matches_literal_article_text_and_returns_compact_evidence(wiki
     service.refresh_seconds = 300
 
     async def check():
+        await service._refresh_index()
         server = MCPServer("Fixture Wiki")
         register_tools(server, service)
         async with Client(server) as agent:
@@ -245,7 +335,6 @@ def test_sdk_grep_matches_literal_article_text_and_returns_compact_evidence(wiki
 
 
 def test_sdk_grep_pages_matches_without_duplicates_and_rejects_stale_snapshot(wiki, monkeypatch):
-    from formula_mcp.integrations.wiki import server as wiki_server
     from mcp import Client
     from mcp.server import MCPServer
 
@@ -259,6 +348,7 @@ def test_sdk_grep_pages_matches_without_duplicates_and_rejects_stale_snapshot(wi
     monkeypatch.setattr(wiki_server, "monotonic", lambda: clock[0])
 
     async def check():
+        await service._refresh_index()
         server = MCPServer("Fixture Wiki")
         wiki_server.register_tools(server, service)
         async with Client(server) as agent:
@@ -283,12 +373,14 @@ def test_sdk_grep_pages_matches_without_duplicates_and_rejects_stale_snapshot(wi
             assert count.structured_content["next_offset"] is None
 
             clock[0] = 301
+            await service._refresh_index()
             refreshed = await agent.call_tool("wiki_grep", args)
             assert not refreshed.is_error, refreshed.content
             assert refreshed.structured_content == result
 
             clock[0] = 602
             state["denied"].add(1)
+            await service._refresh_index()
             stale = await agent.call_tool("wiki_grep", args)
             assert stale.is_error
             assert "start" in stale.content[0].text.lower()
