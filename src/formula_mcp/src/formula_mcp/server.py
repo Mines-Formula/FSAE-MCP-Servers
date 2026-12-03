@@ -45,7 +45,7 @@ def create_app(settings: Settings) -> Starlette:
     @asynccontextmanager
     async def lifespan(app):
         # One upstream connection pool is shared by all requests and closed on shutdown.
-        async with http, mcp_lifespan(app):
+        async with http, mcp_lifespan(app), wiki.snapshot_lifespan():
             yield
 
     mcp_lifespan = app.router.lifespan_context

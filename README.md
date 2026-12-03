@@ -16,11 +16,14 @@ and container stay under the wiki maintainer's control.
 | wiki_read_page | Read a current page by ID, or select a section by exact title or anchor. Use next_offset and revision to continue a long result. |
 
 Search, grep, and browsing share a small in-memory snapshot of published pages
-that the Wiki.js reader can open. The first browse, grep, or search loads the rendered
-pages, and the next request after the refresh interval rebuilds the snapshot
-to pick up changes in content or visibility. A page read fetches the current
-content directly. Drafts, personal pages, and pages denied by Wiki.js are
-excluded.
+that the Wiki.js reader can open. The server loads it at startup and starts
+refreshing it in the background at 80% of its configured lifetime. Search,
+grep, and browse use the current snapshot until it expires. If no valid
+snapshot is available, those calls return a temporary error while the server
+continues refreshing. A page read fetches the current content directly.
+Drafts, personal pages, and pages denied by Wiki.js are excluded.
+The initial load checks the full catalog and its published pages, so a large
+or slow wiki may increase startup time before the health endpoint responds.
 
 ### Find every occurrence of a word or phrase
 
@@ -258,7 +261,7 @@ environment variables in the shell and run `formula-mcp`. It listens on
 | WIKIJS_API_TOKEN | Wiki.js API token with read access to all intended pages. |
 | FORMULA_MCP_TOKEN | Separate random bearer token of at least 32 characters. Each holder can read the full wiki through the MCP. |
 | WIKIJS_ALLOW_HTTP | Defaults to false. Set to true only if the team has approved sending the Wiki.js credential over HTTP on the private network. |
-| WIKIJS_REFRESH_SECONDS | Optional search refresh interval in seconds. Default 300. |
+| WIKIJS_REFRESH_SECONDS | Maximum snapshot age in seconds. Default 300. Set to 0 to rebuild on every search, grep, or browse call. |
 | FORMULA_MCP_ALLOWED_HOST | Optional exact Host header sent by the reverse proxy if it preserves the external hostname. Include its port if present. |
 | FORMULA_MCP_HOST_PORT | Optional Compose host port. Default 8765. |
 

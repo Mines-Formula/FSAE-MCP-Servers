@@ -3,6 +3,7 @@ import asyncio
 import httpx2
 import pytest
 from formula_mcp.config import Settings
+from formula_mcp.integrations.wiki.client import WikiClient
 from formula_mcp.server import create_app
 
 TOKEN = "fixture-token-with-more-than-32-characters"
@@ -19,15 +20,29 @@ INIT = {
 ACCEPT = "application/json, text/event-stream"
 
 
-def test_http_guards_mcp_and_returns_read_only_tools():
+@pytest.mark.parametrize("refresh_seconds", [300, 0])
+def test_http_guards_mcp_and_returns_read_only_tools(monkeypatch, refresh_seconds):
+    catalog_calls = []
+
+    async def catalog(client):
+        catalog_calls.append(client)
+        return []
+
+    monkeypatch.setattr(WikiClient, "catalog", catalog)
+
     async def check():
-        app = create_app(Settings("https://wiki.example", "wiki-test-token", TOKEN))
+        app = create_app(
+            Settings(
+                "https://wiki.example", "wiki-test-token", TOKEN, refresh_seconds=refresh_seconds
+            )
+        )
         async with (
             app.router.lifespan_context(app),
             httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=app), base_url="http://localhost"
             ) as browser,
         ):
+            assert len(catalog_calls) == (1 if refresh_seconds else 0)
             anonymous = await browser.post("/mcp", json=INIT, headers={"Accept": ACCEPT})
             assert anonymous.status_code == 401
 
@@ -56,6 +71,21 @@ def test_http_guards_mcp_and_returns_read_only_tools():
             assert all(
                 tool["annotations"]["readOnlyHint"] and tool["outputSchema"] for tool in tools
             )
+            for request_id in (3, 4):
+                response = await browser.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "method": "tools/call",
+                        "params": {"name": "wiki_grep", "arguments": {"phrase": "DAQ"}},
+                    },
+                    headers=headers,
+                )
+                result = response.json()["result"]
+                assert not result.get("isError")
+                assert result["structuredContent"]["match_count"] == 0
+            assert len(catalog_calls) == (1 if refresh_seconds else 2)
             assert (await browser.get("/healthz")).json() == {"status": "ok"}
 
     asyncio.run(check())
