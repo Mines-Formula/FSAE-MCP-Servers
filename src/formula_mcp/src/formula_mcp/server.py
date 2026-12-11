@@ -19,7 +19,9 @@ from .integrations.wiki.server import WikiService, register_tools
 
 def create_app(settings: Settings) -> Starlette:
     http = httpx2.AsyncClient(timeout=12.0, trust_env=False)
-    client = WikiClient(http, settings.wiki_url, settings.wiki_token)
+    client = WikiClient(
+        http, settings.wiki_url, settings.wiki_token, upstream_url=settings.wiki_upstream_url
+    )
     wiki = WikiService(client, settings.refresh_seconds)
     mcp = MCPServer(
         "FSAE MCP Server",

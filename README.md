@@ -257,7 +257,8 @@ environment variables in the shell and run `formula-mcp`. It listens on
 
 | Variable | Purpose |
 | --- | --- |
-| WIKIJS_BASE_URL | Wiki.js base URL reachable by the MCP process. |
+| WIKIJS_BASE_URL | Base URL for links returned to users. Also used for requests to Wiki.js by default. |
+| WIKIJS_UPSTREAM_URL | Optional base URL for the MCP service's requests to Wiki.js. Leave blank when the service can reach `WIKIJS_BASE_URL` directly. |
 | WIKIJS_API_TOKEN | Wiki.js API token with read access to all intended pages. |
 | FORMULA_MCP_TOKEN | Separate random bearer token of at least 32 characters. Each holder can read the full wiki through the MCP. |
 | WIKIJS_ALLOW_HTTP | Defaults to false. Set to true only if the team has approved sending the Wiki.js credential over HTTP on the private network. |
@@ -283,21 +284,23 @@ example, keep the existing laptop URL at port `18000` with
 The manual GitHub Actions deployment workflow targets a Linux runner labeled
 fsaelinux and the fsaelinux GitHub environment. Set the Wiki.js and MCP tokens
 as environment secrets and the connection and proxy settings as environment
-variables. The workflow deploys from main and loads `compose.fsaelinux.yml`.
-When deploying manually on fsaelinux, run this from the checkout with the
+variables. The workflow deploys from main.
+
+If `fsaelinux.mines.edu` resolves to a loopback address inside the MCP
+container, set `WIKIJS_UPSTREAM_URL` to the Wiki.js address reachable from
+the container. On fsaelinux this can be the server's campus IP with port
+`4000`. Keep the team hostname in `WIKIJS_BASE_URL` so returned links use
+that hostname. Use `WIKIJS_ALLOW_HTTP=true` only for the approved private
+HTTP connection. Set the upstream URL in the `fsaelinux` GitHub environment
+for workflow deploys or in the server's `.env` for manual deploys.
+
+For manual deployment, run these commands from the checkout with the
 server's `.env` next to `compose.yml`.
 
 ```sh
-docker compose -f compose.yml -f compose.fsaelinux.yml config --quiet &&
-  docker compose -f compose.yml -f compose.fsaelinux.yml up --build --detach --wait --wait-timeout 90
+docker compose config --quiet &&
+  docker compose up --build --detach --wait --wait-timeout 90
 ```
-
-The override maps `fsaelinux.mines.edu` to Docker's host gateway inside the
-MCP container. This lets the container reach Wiki.js on the same Linux host
-when the host resolver answers with a loopback address. Keep
-`fsaelinux.mines.edu` in `WIKIJS_BASE_URL` so that wiki links returned to
-clients still use the team hostname. Laptop deployments use `compose.yml`
-on its own. If Wiki.js moves to another host, deploy without this override.
 
 Register the HTTPS endpoint using the environment variable that holds your MCP
 bearer credential:

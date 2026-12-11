@@ -1,5 +1,0 @@
-services:
-  formula-mcp:
-    # Wiki.js runs on the same host. Keep its hostname in the URLs returned to clients.
-    extra_hosts:
-      - "fsaelinux.mines.edu:host-gateway"
