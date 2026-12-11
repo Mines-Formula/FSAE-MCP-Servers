@@ -283,8 +283,21 @@ example, keep the existing laptop URL at port `18000` with
 The manual GitHub Actions deployment workflow targets a Linux runner labeled
 fsaelinux and the fsaelinux GitHub environment. Set the Wiki.js and MCP tokens
 as environment secrets and the connection and proxy settings as environment
-variables. The workflow deploys from main. An authorized maintainer can also
-run the same Compose command on the host.
+variables. The workflow deploys from main and loads `compose.fsaelinux.yml`.
+When deploying manually on fsaelinux, run this from the checkout with the
+server's `.env` next to `compose.yml`.
+
+```sh
+docker compose -f compose.yml -f compose.fsaelinux.yml config --quiet &&
+  docker compose -f compose.yml -f compose.fsaelinux.yml up --build --detach --wait --wait-timeout 90
+```
+
+The override maps `fsaelinux.mines.edu` to Docker's host gateway inside the
+MCP container. This lets the container reach Wiki.js on the same Linux host
+when the host resolver answers with a loopback address. Keep
+`fsaelinux.mines.edu` in `WIKIJS_BASE_URL` so that wiki links returned to
+clients still use the team hostname. Laptop deployments use `compose.yml`
+on its own. If Wiki.js moves to another host, deploy without this override.
 
 Register the HTTPS endpoint using the environment variable that holds your MCP
 bearer credential:
