@@ -6,6 +6,7 @@ services:
       dockerfile: src/formula_mcp/Dockerfile
     environment:
       WIKIJS_BASE_URL: "${WIKIJS_BASE_URL:?Set the Wiki.js base URL}"
+      WIKIJS_UPSTREAM_URL: "${WIKIJS_UPSTREAM_URL:-}"
       WIKIJS_API_TOKEN: "${WIKIJS_API_TOKEN:?Set the read-only Wiki.js API token}"
       WIKIJS_ALLOW_HTTP: "${WIKIJS_ALLOW_HTTP:-false}"
       WIKIJS_REFRESH_SECONDS: "${WIKIJS_REFRESH_SECONDS:-300}"

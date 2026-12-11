@@ -23,11 +23,14 @@ PAGES = {
 
 
 @pytest.fixture
-def wiki():
+def wiki(request):
     state = {"pages": PAGES.copy(), "denied": set(), "drafts": set(), "revisions": {}, "reads": []}
+    base_url = "https://wiki.example"
+    upstream_url = getattr(request, "param", "")
 
     def upstream(request):
         assert request.headers["Authorization"] == "Bearer fixture-token"
+        assert str(request.url).startswith(f"{upstream_url or base_url}/")
         if request.method == "POST":
             assert request.url.path == "/graphql"
             query = json.loads(request.content)
@@ -65,10 +68,11 @@ def wiki():
         )
 
     http = httpx2.AsyncClient(transport=httpx2.MockTransport(upstream))
-    client = WikiClient(http, "https://wiki.example", "fixture-token")
+    client = WikiClient(http, base_url, "fixture-token", upstream_url=upstream_url)
     return WikiService(client, refresh_seconds=0), state
 
 
+@pytest.mark.parametrize("wiki", ["", "https://wiki.internal"], indirect=True)
 def test_search_ranks_exact_title_with_link_and_excerpt(wiki):
     service, _ = wiki
     result = asyncio.run(service.search("DAQ checkout", 5))
@@ -93,6 +97,7 @@ def test_browse_keeps_real_page_and_synthetic_branch(wiki):
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("wiki", ["", "https://wiki.internal"], indirect=True)
 def test_section_keeps_subheadings_code_and_absolute_links(wiki):
     service, _ = wiki
     result = asyncio.run(service.read(2, "setup", 0, 2000))

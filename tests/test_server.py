@@ -94,3 +94,26 @@ def test_http_guards_mcp_and_returns_read_only_tools(monkeypatch, refresh_second
 def test_http_upstream_with_credentials_requires_explicit_opt_in():
     with pytest.raises(ValueError, match="WIKIJS_ALLOW_HTTP"):
         Settings("http://wiki.example", "wiki-token", TOKEN)
+
+
+def test_upstream_url_is_loaded_from_environment(monkeypatch):
+    monkeypatch.setenv("WIKIJS_BASE_URL", "https://wiki.example")
+    monkeypatch.setenv("WIKIJS_UPSTREAM_URL", "http://wiki.internal:4000")
+    monkeypatch.setenv("WIKIJS_API_TOKEN", "wiki-token")
+    monkeypatch.setenv("FORMULA_MCP_TOKEN", TOKEN)
+    monkeypatch.setenv("WIKIJS_ALLOW_HTTP", "true")
+    assert Settings.from_env().wiki_upstream_url == "http://wiki.internal:4000"
+
+
+@pytest.mark.parametrize(
+    ("upstream_url", "message"),
+    [
+        ("http://wiki.internal:4000", "WIKIJS_ALLOW_HTTP"),
+        ("https://user:pass@wiki.internal", "WIKIJS_UPSTREAM_URL"),
+        ("https://wiki.internal?query=value", "WIKIJS_UPSTREAM_URL"),
+        ("https://wiki.internal#section", "WIKIJS_UPSTREAM_URL"),
+    ],
+)
+def test_upstream_url_applies_wiki_url_safety_checks(upstream_url, message):
+    with pytest.raises(ValueError, match=message):
+        Settings("https://wiki.example", "wiki-token", TOKEN, wiki_upstream_url=upstream_url)

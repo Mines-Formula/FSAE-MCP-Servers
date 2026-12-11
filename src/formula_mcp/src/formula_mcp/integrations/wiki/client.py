@@ -26,16 +26,19 @@ class PageUnavailable(WikiError):
 
 
 class WikiClient:
-    def __init__(self, http: httpx2.AsyncClient, base_url: str, token: str | None):
+    def __init__(
+        self, http: httpx2.AsyncClient, base_url: str, token: str | None, *, upstream_url: str = ""
+    ):
         self.http = http
         self.base_url = base_url.rstrip("/")
+        self._upstream_url = (upstream_url or self.base_url).rstrip("/")
         self.headers = {"Authorization": f"Bearer {token}"} if token else {}
 
     async def catalog(self) -> list[PageRecord]:
         # The fixed GraphQL query lists metadata. It cannot issue mutations.
         try:
             response = await self.http.post(
-                f"{self.base_url}/graphql",
+                f"{self._upstream_url}/graphql",
                 headers=self.headers,
                 json={"query": CATALOG_QUERY},
                 follow_redirects=False,
@@ -66,7 +69,7 @@ class WikiClient:
         # page view enforces read permissions and publication rules using the same reader.
         try:
             response = await self.http.get(
-                record.reference(self.base_url).url,
+                record.reference(self._upstream_url).url,
                 headers=self.headers,
                 follow_redirects=False,
             )

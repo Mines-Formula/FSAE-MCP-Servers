@@ -5,6 +5,23 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 
+def _validate_wiki_url(value: str, name: str, allow_http: bool) -> None:
+    url = urlsplit(value)
+    if (
+        url.scheme not in {"http", "https"}
+        or not url.hostname
+        or url.username is not None
+        or url.password is not None
+        or url.query
+        or url.fragment
+    ):
+        raise ValueError(f"{name} must be an HTTP(S) URL without credentials, query, or fragment.")
+    if url.scheme == "http" and not allow_http:
+        raise ValueError(
+            "Use HTTPS for Wiki.js or set WIKIJS_ALLOW_HTTP=true for the private network."
+        )
+
+
 @dataclass(frozen=True)
 class Settings:
     wiki_url: str
@@ -13,24 +30,12 @@ class Settings:
     allow_http: bool = False
     allowed_host: str = ""
     refresh_seconds: int = 300
+    wiki_upstream_url: str = ""
 
     def __post_init__(self) -> None:
-        url = urlsplit(self.wiki_url)
-        if (
-            url.scheme not in {"http", "https"}
-            or not url.hostname
-            or url.username is not None
-            or url.password is not None
-            or url.query
-            or url.fragment
-        ):
-            raise ValueError(
-                "WIKIJS_BASE_URL must be an HTTP(S) URL without credentials, query, or fragment."
-            )
-        if url.scheme == "http" and not self.allow_http:
-            raise ValueError(
-                "Use HTTPS for Wiki.js or set WIKIJS_ALLOW_HTTP=true for the private network."
-            )
+        _validate_wiki_url(self.wiki_url, "WIKIJS_BASE_URL", self.allow_http)
+        if self.wiki_upstream_url:
+            _validate_wiki_url(self.wiki_upstream_url, "WIKIJS_UPSTREAM_URL", self.allow_http)
         if not self.wiki_token or any(not 33 <= ord(char) <= 126 for char in self.wiki_token):
             raise ValueError("WIKIJS_API_TOKEN must be a nonempty, printable bearer token.")
         if len(self.mcp_token) < 32 or any(not 33 <= ord(char) <= 126 for char in self.mcp_token):
@@ -59,4 +64,5 @@ class Settings:
             allow_http=os.getenv("WIKIJS_ALLOW_HTTP", "").lower() == "true",
             allowed_host=os.getenv("FORMULA_MCP_ALLOWED_HOST", ""),
             refresh_seconds=refresh,
+            wiki_upstream_url=os.getenv("WIKIJS_UPSTREAM_URL", ""),
         )
