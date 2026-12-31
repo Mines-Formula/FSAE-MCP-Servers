@@ -23,4 +23,15 @@ jobs:
       - run: python -m ruff check .
       - run: python -m ruff format --check .
       - run: python -m pytest -q
-      - run: docker build -f src/formula_mcp/Dockerfile -t formula-mcp:ci .
+      - name: Verify the Compose proxy on loopback
+        env:
+          WIKIJS_BASE_URL: https://wiki.invalid
+          WIKIJS_REFRESH_SECONDS: "0"
+          WIKIJS_API_TOKEN: fixture-wiki
+          FORMULA_MCP_TOKEN: fixture-proxy-token-for-local-ci-only
+          TEST_MCP_PROXY: "1"
+        run: |
+          trap 'docker compose down' EXIT
+          docker compose up --build --detach --wait --wait-timeout 90
+          docker compose exec -T mcp-proxy nginx -t
+          python -m pytest -q tests/test_proxy.py

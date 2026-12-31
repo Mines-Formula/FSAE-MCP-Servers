@@ -60,100 +60,9 @@ on Windows. In Windows PowerShell, use `curl.exe` for the health check.
 
 ### Connect your laptop to fsaelinux
 
-You need Codex CLI, SSH access to `fsaelinux`, a campus or GlobalProtect
-connection, and the MCP bearer token from a maintainer. The Wiki.js API token
-stays with the running MCP service.
-
-1. In a **local terminal on your laptop**, open the tunnel. Replace
-   `YOUR_SSH_USERNAME` with your server login and leave this terminal open.
-
-   ```bash
-   ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18000:127.0.0.1:8765 YOUR_SSH_USERNAME@fsaelinux.mines.edu
-   ```
-
-2. Open a second local terminal and check the tunnel. A healthy process
-   returns `{"status":"ok"}`.
-
-   ```bash
-   curl --max-time 5 -fsS http://127.0.0.1:18000/healthz
-   ```
-
-3. Register the endpoint once. Use `codex mcp get formula-wiki` to check an
-   existing registration. If it already points to this URL and uses the
-   bearer-token environment variable or the Windows helper below, reuse it.
-
-   ```bash
-   codex mcp add formula-wiki --url http://127.0.0.1:18000/mcp --bearer-token-env-var FORMULA_MCP_TOKEN
-   ```
-
-4. If you use the Windows helper below, start a fresh Codex session. For the
-   bearer-token environment method, run the first line below by itself. Paste the
-   value of `FORMULA_MCP_TOKEN` at the hidden prompt and press Enter. Run the
-   second line in the same terminal to start a fresh Codex process with that
-   value in its environment.
-
-   ```bash
-   IFS= read -r -s -p 'Paste FORMULA_MCP_TOKEN: ' FORMULA_MCP_TOKEN
-   FORMULA_MCP_TOKEN="$FORMULA_MCP_TOKEN" codex
-   ```
-
-   A Codex window that is already open keeps its existing environment. If a
-   fresh session still reports a missing variable, the Windows SSH helper
-   below can provide the header when Codex starts the connection.
-
-### Optional Windows credential helper for fsaelinux
-
-Use this if you are authorized to read the running MCP container's environment
-over SSH and your Codex build supports `http_headers_helper`. It was tested
-with Codex CLI 0.172.0. The helper fetches the current bearer over SSH and
-passes it to Codex through stdout. Keep the helper in your local Codex directory
-and let Codex invoke it so the credential stays out of your terminal and config.
-It requires Python 3 and an SSH key that works in batch mode.
-
-1. Save the following as `~/.codex/formula-wiki-http-auth.py`. Replace
-   `YOUR_SSH_USERNAME` with your server login.
-
-   ```python
-   import json
-   import re
-   import subprocess
-
-   result = subprocess.run(
-       [
-           r"C:\Windows\System32\OpenSSH\ssh.exe",
-           "-T",
-           "-o",
-           "BatchMode=yes",
-           "-o",
-           "StrictHostKeyChecking=yes",
-           "-o",
-           "ConnectTimeout=5",
-           "YOUR_SSH_USERNAME@fsaelinux.mines.edu",
-           "docker exec formula-mcp-formula-mcp-1 printenv FORMULA_MCP_TOKEN",
-       ],
-       capture_output=True,
-       text=True,
-       timeout=8,
-   )
-   token = result.stdout.strip()
-   if result.returncode or not re.fullmatch(r"[!-~]{32,}", token):
-       raise SystemExit("Could not fetch the Formula Wiki MCP credential over SSH.")
-   print(json.dumps({"Authorization": "Bearer " + token}))
-   ```
-
-2. In `~/.codex/config.toml`, replace the existing
-   `[mcp_servers.formula-wiki]` entry with the following. Replace both paths
-   with your actual paths. Run `python -c "import sys; print(sys.executable)"`
-   to find the Python executable.
-
-   ```toml
-   [mcp_servers.formula-wiki]
-   url = "http://127.0.0.1:18000/mcp"
-   http_headers_helper = '"C:\path\to\python.exe" "C:\Users\YOUR_WINDOWS_USERNAME\.codex\formula-wiki-http-auth.py"'
-   ```
-
-3. Keep the tunnel open and start a fresh Codex session. You can now start
-   Codex without exporting a token.
+Connect to Mines GlobalProtect and follow the [FSAEPlugin installation instructions](https://github.com/Mines-Formula/FSAEPlugin).
+Once [the proxy is deployed](#deploy-on-fsaelinux), the plugin uses
+`http://fsaelinux.mines.edu:8766/mcp`. Members need no Formula tokens.
 
 ### Run the MCP container on your laptop
 
@@ -211,7 +120,7 @@ pages. [Wiki.js API setup](https://docs.requarks.io/dev/api)
 
 ### Verify the wiki tools in Codex
 
-Ask Codex to use `formula-wiki` or `formula-wiki-local`, depending on which
+Ask Codex to use `formula` or `formula-wiki-local`, depending on which
 endpoint you set up. This test uses a known team wiki result:
 
 > Use the Formula Wiki MCP to search for `all the data` and show the top
@@ -229,8 +138,8 @@ Check that Codex calls `wiki_grep` and can report counts and snippets directly.
 | Symptom | What to check |
 | --- | --- |
 | Compose reports a missing variable | Use a populated `.env` next to `compose.yml` and run `docker compose config --quiet`. |
-| Laptop health check fails | For fsaelinux, confirm the VPN and the SSH tunnel to port `8765`. For laptop Compose, run `docker compose ps`. |
-| Health works but Codex reports `401` or a missing token | Check the registration with `codex mcp get NAME`. Start a fresh process with the current `FORMULA_MCP_TOKEN`, or check SSH batch-mode access if using the Windows helper. |
+| Team endpoint unavailable | Check GlobalProtect and proxy access to port 8766. For local Compose, run `docker compose ps`. |
+| HTTP 401 | Check that the proxy and MCP service use the same bearer. Direct requests to the loopback backend require authentication. |
 | Codex connects but the wiki tool reports a catalog failure | Check that Wiki.js API Access is enabled and that `WIKIJS_API_TOKEN` is current. The Wiki.js URL must resolve from the MCP container. |
 | An exact search returns zero results | Try keywords with spaces, such as `all the data`. A successful tool call may return an empty result list. |
 
@@ -264,40 +173,56 @@ environment variables in the shell and run `formula-mcp`. It listens on
 | WIKIJS_REFRESH_SECONDS | Maximum snapshot age in seconds. Default 300. Set to 0 to rebuild on every search, grep, or browse call. |
 | FORMULA_MCP_ALLOWED_HOST | Optional exact Host header sent by the reverse proxy if it preserves the external hostname. Include its port if present. |
 | FORMULA_MCP_HOST_PORT | Optional Compose host port. Default 8765. |
+| FORMULA_MCP_PROXY_BIND | Host IPv4 address for port 8766. Defaults to 127.0.0.1. |
 
 ## Deploy on fsaelinux
 
-Use the Compose definition in this repo. By default, it publishes
-`127.0.0.1:8765` on the host and forwards to port `8000` in the container.
-The dedicated host port leaves `8000` available for MF14 Screen Designer.
-For an existing install, update any `FORMULA_MCP_HOST_PORT=8000` setting in
-`.env` or the GitHub environment to `8765` before recreating the service.
-Point the team's HTTPS reverse proxy at that listener, preserve the Authorization
-header and the /mcp path, and distribute the MCP bearer credential to approved
-team members. The /healthz endpoint checks process liveness.
+The dedicated Nginx container forwards only `/mcp` from port 8766 to
+`formula-mcp:8000/mcp` on the Compose network. MFHome keeps port 80.
+The existing direct listener stays on `127.0.0.1:8765` by default.
 
-For SSH tunnel testing, forward your laptop port to the new host port. For
-example, keep the existing laptop URL at port `18000` with
-`ssh -N -L 127.0.0.1:18000:127.0.0.1:8765 YOUR_USERNAME@fsaelinux.mines.edu`.
+**Network approval required.** Keep the default loopback binding until the
+network administrator confirms TCP 8766 is restricted to authorized clients,
+including Docker forwarding and any IPv6 paths. Set `FORMULA_MCP_PROXY_BIND`
+to the approved server interface address only after that check. Binding an
+address alone does not enforce VPN access. Anyone with equivalent access
+can use the wiki reader's permissions. HTTP provides no end-to-end encryption
+or integrity protection.
 
-The manual GitHub Actions deployment workflow targets a Linux runner labeled
-fsaelinux and the fsaelinux GitHub environment. Set the Wiki.js and MCP tokens
-as environment secrets and the connection and proxy settings as environment
-variables. The workflow deploys from main. An authorized maintainer can also
-run the same Compose command on the host.
+The proxy checks the external Host and sets the upstream Host to the allowed
+loopback value. It preserves Origin and MCP headers and limits bodies to
+64 KiB. The bundled Nginx JavaScript module replaces client Authorization
+with the bearer from the container environment. Only the backend receives
+`WIKIJS_API_TOKEN`. Keep Docker access restricted and avoid printing resolved
+Compose settings, environment values or authorization headers.
 
-Register the HTTPS endpoint using the environment variable that holds your MCP
-bearer credential:
+1. Use the existing protected `.env` or the manual deployment workflow on
+   main with the `fsaelinux` environment. Set the bind address in the same
+   deployment source, as an environment variable in GitHub Actions or in
+   `.env` for manual deployment. Keep both tokens in the existing secret store.
+2. For a manual deployment from an updated checkout, run:
 
-```sh
-codex mcp add formula-wiki --url https://your-server/mcp --bearer-token-env-var FORMULA_MCP_TOKEN
-```
+   ```sh
+   docker compose config --quiet
+   docker compose up -d --build --wait
+   docker compose exec -T mcp-proxy nginx -t
+   docker compose ps
+   ```
 
-After deployment, verify a search, a hierarchy listing, a full page read, and
-a section read against the live wiki.
+3. Check `curl -fsS --max-time 5 http://127.0.0.1:8765/healthz`. An anonymous
+   POST to `http://127.0.0.1:8765/mcp` must still return 401. On a disposable
+   local stack with dummy tokens and the default proxy bind, run
+   `TEST_MCP_PROXY=1 python -m pytest -q` to include the proxy smoke test.
+4. After enabling the approved address, verify [initialization and tool calls](https://github.com/Mines-Formula/FSAEPlugin/blob/main/docs/maintainers.md)
+   from GlobalProtect and confirm denial from an unauthorized network before
+   distributing the updated plugin. Verify MFHome still responds normally.
+
+For rollback, run `docker compose stop mcp-proxy` and restore the loopback
+bind in the deployment source before the next deployment. The authenticated
+backend remains available locally. Recreate both services together when
+rotating the bearer.
 
 ## Later work
 
-Grafana, InfluxDB, Dozzle, and Altium are deferred. A future FSAE-plugins repo
-can distribute the connection setup. Any write capability belongs in a
+Grafana, InfluxDB, Dozzle, and Altium are deferred. Any write capability belongs in a
 separate MCP server with its own least-privilege permissions.
